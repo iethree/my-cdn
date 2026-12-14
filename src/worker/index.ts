@@ -6,6 +6,7 @@ import * as db from "./db";
 import { deletePrefix, handleDocsApi } from "./docs";
 import { HttpError, json } from "./http";
 import { processUpload } from "./images";
+import { serveDoc } from "./serve-docs";
 import { collectStats } from "./stats";
 import { authenticateToken, bearerToken, createToken } from "./tokens";
 
@@ -25,6 +26,7 @@ export default {
     const url = new URL(request.url);
     try {
       if (url.pathname.startsWith("/i/")) return await serveImage(request, env, ctx, url);
+      if (url.pathname.startsWith("/d/")) return await serveDoc(request, env, url);
       if (url.pathname.startsWith("/api/auth/")) return await createAuth(env, url.origin).handler(request);
       if (url.pathname.startsWith("/api/")) return await handleApi(request, env, ctx, url);
       return env.ASSETS.fetch(request);
