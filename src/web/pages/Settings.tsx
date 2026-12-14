@@ -4,6 +4,7 @@ import { Navigate } from "react-router";
 import type { Stats } from "../../shared/types";
 import { api, formatBytes } from "../api";
 import { authClient } from "../auth";
+import { ApiTokens } from "../components/ApiTokens";
 import { SessionActions } from "../components/SessionActions";
 import { Shell } from "../components/Shell";
 
@@ -52,6 +53,7 @@ export function Settings() {
             </Text>
           </Stack>
         )}
+        <ApiTokens />
       </Stack>
     </Shell>
   );
