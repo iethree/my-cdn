@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { authClient } from "../auth";
 import { useConfig } from "../config";
-import { GearIcon, GridIcon, KeyIcon, MoonIcon, SunIcon, UsersIcon } from "../icons";
+import { DocIcon, GearIcon, GridIcon, KeyIcon, MoonIcon, SunIcon, UsersIcon } from "../icons";
 import { ChangePasswordModal } from "./ChangePasswordModal";
 
 type Item = { key: string; label: string; icon: ReactNode; to?: string; onClick?: () => void };
@@ -19,6 +19,7 @@ export function SessionActions({ email }: { email: string }) {
 
   const items: Item[] = [
     ...(!path.startsWith("/all") ? [{ key: "all", label: "All images", icon: <GridIcon width={14} height={14} />, to: "/all" }] : []),
+    ...(!path.startsWith("/docs") ? [{ key: "docs", label: "Docs", icon: <DocIcon width={14} height={14} />, to: "/docs" }] : []),
     { key: "users", label: onUsers ? "Images" : "Users", icon: <UsersIcon width={14} height={14} />, to: onUsers ? "/" : "/u" },
     ...(plan === "free" ? [{ key: "password", label: "Password", icon: <KeyIcon width={14} height={14} />, onClick: () => setPwOpen(true) }] : []),
     ...(!path.startsWith("/settings") ? [{ key: "settings", label: "Settings", icon: <GearIcon width={14} height={14} />, to: "/settings" }] : []),
