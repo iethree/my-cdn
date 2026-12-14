@@ -6,6 +6,7 @@ import * as db from "./db";
 import { HttpError, json } from "./http";
 import { processUpload } from "./images";
 import { collectStats } from "./stats";
+import { authenticateToken, bearerToken, createToken } from "./tokens";
 
 const IMMUTABLE = "public, max-age=86400";
 
@@ -165,9 +166,31 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext, url:
     return json(await db.listPage(env.DB, { q }, url.searchParams.get("cursor"), pageLimit(url)));
   }
 
-  if (method !== "GET" && request.headers.get("Origin") !== url.origin) throw new HttpError(403, "Bad origin");
-  const session = await createAuth(env, url.origin).api.getSession({ headers: request.headers });
-  if (!session) throw new HttpError(401, "Sign in required");
+  // API tokens (the cdn-share CLI) only reach /api/docs. A bearer token isn't sent automatically by
+  // browsers, so those requests skip the Origin check that protects cookie sessions from CSRF.
+  const bearer = bearerToken(request);
+  let userId: string;
+  if (bearer) {
+    if (parts[0] !== "docs") throw new HttpError(403, "API tokens can only be used for /api/docs");
+    const owner = await authenticateToken(env, ctx, bearer);
+    if (!owner) throw new HttpError(401, "Invalid or revoked API token");
+    userId = owner.userId;
+  } else {
+    if (method !== "GET" && request.headers.get("Origin") !== url.origin) throw new HttpError(403, "Bad origin");
+    const session = await createAuth(env, url.origin).api.getSession({ headers: request.headers });
+    if (!session) throw new HttpError(401, "Sign in required");
+    userId = session.user.id;
+  }
+
+  if (parts[0] === "tokens") {
+    if (method === "GET" && parts.length === 1) return json(await db.listTokens(env.DB, userId));
+    if (method === "POST" && parts.length === 1) return json(await createToken(env, userId, (await readBody(request)).name), 201);
+    if (method === "DELETE" && parts.length === 2) {
+      if (!(await db.deleteToken(env.DB, userId, parts[1]!))) throw new HttpError(404, "Token not found");
+      return json(await db.listTokens(env.DB, userId));
+    }
+    throw new HttpError(404, "Not found");
+  }
 
   if (method === "GET" && parts[0] === "stats" && parts.length === 1) return json(await collectStats(env));
 
@@ -189,7 +212,7 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext, url:
       return json(await db.listUsers(env.DB));
     }
     if (method === "DELETE" && parts.length === 2) {
-      if (parts[1] === session.user.id) throw new HttpError(400, "You can't remove yourself");
+      if (parts[1] === userId) throw new HttpError(400, "You can't remove yourself");
       if ((await db.countUsers(env.DB)) <= 1) throw new HttpError(400, "Can't remove the last user");
       await db.deleteUser(env.DB, parts[1]!);
       return json(await db.listUsers(env.DB));
