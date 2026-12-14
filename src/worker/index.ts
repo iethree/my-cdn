@@ -3,6 +3,7 @@ import { hashPassword, PASSWORD_MAX, PASSWORD_MIN } from "../shared/password";
 import { EMAIL_RE, MAX_UPLOAD_BYTES, NAME_RE, PAGE_SIZE, THUMB_WIDTHS, normalizeTag, TAG_RE, type AppConfig, type UploadEvent } from "../shared/types";
 import { createAuth, planOf } from "./auth";
 import * as db from "./db";
+import { deletePrefix, handleDocsApi } from "./docs";
 import { HttpError, json } from "./http";
 import { processUpload } from "./images";
 import { collectStats } from "./stats";
@@ -192,6 +193,8 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext, url:
     throw new HttpError(404, "Not found");
   }
 
+  if (parts[0] === "docs") return await handleDocsApi(request, env, ctx, url, userId, parts[1], parts.length > 2);
+
   if (method === "GET" && parts[0] === "stats" && parts.length === 1) return json(await collectStats(env));
 
   if (parts[0] === "users") {
@@ -214,7 +217,10 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext, url:
     if (method === "DELETE" && parts.length === 2) {
       if (parts[1] === userId) throw new HttpError(400, "You can't remove yourself");
       if ((await db.countUsers(env.DB)) <= 1) throw new HttpError(400, "Can't remove the last user");
+      // The D1 cascade drops the user's doc rows, so collect their R2 prefixes first.
+      const prefixes = await db.docPrefixesForUser(env.DB, parts[1]!);
       await db.deleteUser(env.DB, parts[1]!);
+      ctx.waitUntil(Promise.all(prefixes.map((p) => deletePrefix(env, p))));
       return json(await db.listUsers(env.DB));
     }
     throw new HttpError(404, "Not found");

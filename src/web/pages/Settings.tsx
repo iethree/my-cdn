@@ -41,7 +41,10 @@ export function Settings() {
             <Text fw={700}>Data stored</Text>
             <Group align="baseline" gap="xs">
               <Title order={1}>{formatBytes(stats.storage.bytes)}</Title>
-              <Text c="dimmed">across {stats.storage.objects.toLocaleString()} images</Text>
+              <Text c="dimmed">
+                across {stats.storage.objects.toLocaleString()} images
+                {stats.storage.docs > 0 && ` and ${stats.storage.docs.toLocaleString()} doc share${stats.storage.docs === 1 ? "" : "s"}`}
+              </Text>
             </Group>
             <Progress value={pct} color={color} size="md" radius="xl" />
             <Text size="xs" c="dimmed">
