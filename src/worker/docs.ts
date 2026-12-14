@@ -92,6 +92,13 @@ export async function deletePrefix(env: Env, prefix: string) {
   } while (cursor);
 }
 
+// ?format=text: tab-separated lines for the cdn-share shell script, which has no JSON parser.
+const wantsText = (url: URL) => url.searchParams.get("format") === "text";
+const textLines = (lines: string[]) =>
+  new Response(lines.map((l) => `${l.replace(/[\r\n]+/g, " ")}\n`).join(""), {
+    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+  });
+
 const newVersion = () => crypto.randomUUID().slice(0, 8);
 const lastSegment = (p: string) => p.split("/").pop() ?? p;
 
@@ -130,7 +137,11 @@ export async function handleDocsApi(
   if (extra) throw new HttpError(404, "Not found");
 
   if (!slug) {
-    if (method === "GET") return json((await db.listDocs(env.DB, userId)).map((r) => db.docDto(url.origin, r)));
+    if (method === "GET") {
+      const docs = (await db.listDocs(env.DB, userId)).map((r) => db.docDto(url.origin, r));
+      if (!wantsText(url)) return json(docs);
+      return textLines(docs.map((d) => [d.url, new Date(d.updatedAt).toISOString().slice(0, 16).replace("T", " "), d.fileCount, d.title].join("\t")));
+    }
     if (method === "POST") {
       const upload = await parseUpload(request);
       const id = crypto.randomUUID();
@@ -163,7 +174,11 @@ export async function handleDocsApi(
   }
 
   const row = await ownedDoc(env, userId, slug);
-  if (method === "GET") return json(await detail(env, url.origin, row));
+  if (method === "GET") {
+    const d = await detail(env, url.origin, row);
+    // First line is the entry path (empty when the share has no index), then one file path per line.
+    return wantsText(url) ? textLines([d.entry, ...d.files.map((f) => f.path)]) : json(d);
+  }
   if (method === "PUT") {
     const upload = await parseUpload(request);
     const version = newVersion();
