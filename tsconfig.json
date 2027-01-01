@@ -15,6 +15,7 @@
     "moduleDetection": "force"
   },
   "include": [
-    "scripts/*.ts"
+    "scripts/*.ts",
+    "test/*.ts"
   ]
 }

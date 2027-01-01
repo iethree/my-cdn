@@ -2,14 +2,14 @@ import { ActionIcon, Button, Group, Popover, Stack, Text, Tooltip } from "@manti
 import { useState } from "react";
 import { TrashIcon } from "../icons";
 
-export function DeletePopover({ name, onConfirm }: { name: string; onConfirm: () => Promise<void> | void }) {
+export function DeletePopover({ name, onConfirm, kind = "image" }: { name: string; onConfirm: () => Promise<void> | void; kind?: string }) {
   const [opened, setOpened] = useState(false);
   const [busy, setBusy] = useState(false);
   return (
     <Popover opened={opened} onChange={setOpened} position="bottom-end" width={220} shadow="md" radius="md" withinPortal>
       <Popover.Target>
         <Tooltip label="Delete" disabled={opened}>
-          <ActionIcon variant="default" radius="xl" aria-label="Delete image" onClick={(e) => { e.stopPropagation(); setOpened((o) => !o); }}>
+          <ActionIcon variant="default" radius="xl" aria-label={`Delete ${kind}`} onClick={(e) => { e.stopPropagation(); setOpened((o) => !o); }}>
             <TrashIcon width={15} height={15} />
           </ActionIcon>
         </Tooltip>

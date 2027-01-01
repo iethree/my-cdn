@@ -5,6 +5,7 @@ import { BrowserRouter, Route, Routes } from "react-router";
 import { cachedConfig, ConfigContext, fetchConfig } from "./config";
 import { AllImages } from "./pages/AllImages";
 import { AllTags } from "./pages/AllTags";
+import { Docs } from "./pages/Docs";
 import { Home } from "./pages/Home";
 import { NotFound } from "./pages/NotFound";
 import { Settings } from "./pages/Settings";
@@ -35,6 +36,7 @@ export function App() {
             <Route path="/t/:tag" element={<TagGallery />} />
             <Route path="/u" element={<Users />} />
             <Route path="/all" element={<AllImages />} />
+            <Route path="/docs" element={<Docs />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<NotFound />} />
           </Routes>

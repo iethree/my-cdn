@@ -42,5 +42,5 @@ export type ImagePage = { images: ImageDto[]; nextCursor: string | null; total: 
 export const PAGE_SIZE = 100;
 
 export type Stats = {
-  storage: { bytes: number; objects: number; limitBytes: number };
+  storage: { bytes: number; objects: number; docs: number; limitBytes: number };
 };

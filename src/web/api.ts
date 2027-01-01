@@ -1,3 +1,4 @@
+import type { ApiTokenDto, DocDetailDto, DocDto, NewApiTokenDto } from "../shared/docs";
 import type { ImageDto, ImagePage, Stats, TagDto, UploadEvent, UserDto } from "../shared/types";
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -29,7 +30,22 @@ export const api = {
   addUser: (email: string, password?: string) => request<UserDto[]>("POST", "/api/users", { email, password }),
   removeUser: (id: string) => request<UserDto[]>("DELETE", `/api/users/${id}`),
   stats: () => request<Stats>("GET", "/api/stats"),
+  docs: () => request<DocDto[]>("GET", "/api/docs"),
+  removeDoc: (slug: string) => request<{ ok: true }>("DELETE", `/api/docs/${encodeURIComponent(slug)}`),
+  tokens: () => request<ApiTokenDto[]>("GET", "/api/tokens"),
+  createToken: (name: string) => request<NewApiTokenDto>("POST", "/api/tokens", { name }),
+  revokeToken: (id: string) => request<ApiTokenDto[]>("DELETE", `/api/tokens/${encodeURIComponent(id)}`),
 };
+
+// Publishes files as a new doc share; each path is the file's location inside the share.
+export async function uploadDoc(files: { file: File; path: string }[]): Promise<DocDetailDto> {
+  const form = new FormData();
+  for (const f of files) form.append("file", f.file, f.path);
+  const res = await fetch("/api/docs", { method: "POST", body: form });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data as { error?: string }).error ?? `Upload failed (${res.status})`);
+  return data as DocDetailDto;
+}
 
 export type ClientUploadEvent = { stage: "uploading"; loaded: number; total: number } | UploadEvent;
 

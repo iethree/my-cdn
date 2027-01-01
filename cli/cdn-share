@@ -1,0 +1,162 @@
+#!/bin/sh
+# cdn-share: publish HTML, Markdown and other static files as my.cdn doc shares.
+# Needs only sh and curl. Config: ~/.config/cdn-share/env with BASE_URL and TOKEN
+# (create a token on the Settings page), or CDN_SHARE_URL / CDN_SHARE_TOKEN in the environment.
+set -eu
+
+CONF="${CDN_SHARE_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/cdn-share/env}"
+BASE_URL=""
+TOKEN=""
+# shellcheck disable=SC1090
+[ -f "$CONF" ] && . "$CONF"
+BASE_URL="${CDN_SHARE_URL:-$BASE_URL}"
+TOKEN="${CDN_SHARE_TOKEN:-$TOKEN}"
+BASE_URL="${BASE_URL%/}"
+
+usage() {
+  cat <<'EOF'
+usage: cdn-share <file|dir> [name]          publish; prints the share URL
+       cdn-share -e <slug|url> <file|dir>   replace a share's files (same URL)
+       ... | cdn-share -f <filename> [name] publish stdin as one file
+       ... | cdn-share -e <slug|url> -f <filename>
+       cdn-share ls                         list your shares (url, updated, files, title)
+       cdn-share cat <slug|url>[/path]      print a file (the share's entry file by default)
+       cdn-share rm <slug|url>              delete a share
+
+A single file, or a folder's index.html / index.md, is what the share URL shows.
+Folders upload whole (dotfiles skipped); relative links between files keep working.
+Anyone with the link can view a share; only you can list, replace or delete it.
+EOF
+}
+
+die() { printf 'cdn-share: %s\n' "$*" >&2; exit 1; }
+
+need_config() {
+  [ -n "$BASE_URL" ] && [ -n "$TOKEN" ] || die "missing config: put BASE_URL=... and TOKEN=... in $CONF (create a token on your CDN's Settings page)"
+}
+
+# Runs curl against the API; on an HTTP error prints the server's message and exits.
+api() {
+  out=$(curl -s --fail-with-body -H "Authorization: Bearer $TOKEN" "$@") || {
+    msg=$(printf '%s' "$out" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p')
+    die "${msg:-${out:-request to $BASE_URL failed}}"
+  }
+  printf '%s' "$out"
+}
+
+# Accepts a slug, "slug/path", or a pasted share URL; sets SLUG and FILE_PATH.
+parse_ref() {
+  ref="$1"
+  case "$ref" in *://*) ref="${ref#*://}"; ref="${ref#*/}" ;; esac
+  ref="${ref#/}"
+  ref="${ref#d/}"
+  SLUG="${ref%%/*}"
+  case "$ref" in */*) FILE_PATH="${ref#*/}" ;; *) FILE_PATH="" ;; esac
+  while [ "${FILE_PATH#/}" != "$FILE_PATH" ]; do FILE_PATH="${FILE_PATH#/}"; done
+  [ -n "$SLUG" ] || die "missing share slug or URL"
+}
+
+# Escapes a value for a double-quoted curl -F parameter.
+q() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
+
+print_url() { printf '%s\n' "$1" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p'; }
+
+# Publishes $1 (file or folder) to POST /api/docs, or PUT /api/docs/$3 when given; $2 is the name.
+publish() {
+  src="$1"; name="$2"; slug="${3:-}"
+  src="${src#file://}"
+  [ -e "$src" ] || die "no such file or folder: $src"
+  set --
+  if [ -d "$src" ]; then
+    dir=$(cd "$src" && pwd)
+    [ -n "$name" ] || name=$(basename "$dir")
+    list=$(cd "$dir" && find . -type f | LC_ALL=C sort)
+    [ -n "$list" ] || die "folder is empty: $src"
+    # Newline-separated paths; names containing newlines aren't supported.
+    old_ifs=$IFS; IFS='
+'
+    set -f
+    for f in $list; do
+      case "$f" in */.*) continue ;; esac
+      rel="${f#./}"
+      set -- "$@" -F "file=@\"$(q "$dir/$rel")\";filename=\"$(q "$rel")\""
+    done
+    set +f
+    IFS=$old_ifs
+    [ $# -gt 0 ] || die "nothing to upload in $src (only dotfiles?)"
+  else
+    [ -n "$name" ] || name=$(basename "$src")
+    set -- -F "file=@\"$(q "$src")\";filename=\"$(q "$(basename "$src")")\""
+  fi
+  if [ -n "$slug" ]; then
+    print_url "$(api -X PUT "$@" "$BASE_URL/api/docs/$slug")"
+  else
+    print_url "$(api "$@" --form-string "name=$name" "$BASE_URL/api/docs")"
+  fi
+}
+
+# Copies stdin to a temp folder as $1 and publishes that file.
+publish_stdin() {
+  filename="$1"; name="$2"; slug="${3:-}"
+  case "$filename" in ""|*/*) die "-f needs a plain file name, like page.html" ;; esac
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cdn-share.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  cat > "$tmp/$filename"
+  [ -s "$tmp/$filename" ] || die "stdin was empty"
+  publish "$tmp/$filename" "${name:-$filename}" "$slug"
+}
+
+[ $# -gt 0 ] || { usage; exit 1; }
+
+case "$1" in
+  -h|--help|help) usage ;;
+  ls)
+    need_config
+    out=$(api "$BASE_URL/api/docs?format=text")
+    [ -n "$out" ] && printf '%s\n' "$out" || echo "no shares yet" >&2
+    ;;
+  cat)
+    need_config
+    [ $# -ge 2 ] || die "usage: cdn-share cat <slug|url>[/path]"
+    parse_ref "$2"
+    if [ -z "$FILE_PATH" ]; then
+      info=$(api "$BASE_URL/api/docs/$SLUG?format=text")
+      FILE_PATH=$(printf '%s\n' "$info" | sed -n 1p)
+      if [ -z "$FILE_PATH" ]; then
+        echo "this share has no entry file; its files are:" >&2
+        printf '%s\n' "$info" | sed 1d
+        exit 0
+      fi
+    fi
+    FILE_PATH=$(printf '%s' "$FILE_PATH" | sed 's/ /%20/g')
+    curl -s --fail "$BASE_URL/d/$SLUG/$FILE_PATH?raw" || die "not found: $SLUG/$FILE_PATH"
+    ;;
+  rm)
+    need_config
+    [ $# -ge 2 ] || die "usage: cdn-share rm <slug|url>"
+    parse_ref "$2"
+    api -X DELETE "$BASE_URL/api/docs/$SLUG" > /dev/null
+    echo "deleted $SLUG"
+    ;;
+  -e)
+    need_config
+    [ $# -ge 3 ] || die "usage: cdn-share -e <slug|url> <file|dir>   or   ... | cdn-share -e <slug|url> -f <filename>"
+    parse_ref "$2"
+    if [ "$3" = "-f" ]; then
+      [ $# -ge 4 ] || die "usage: ... | cdn-share -e <slug|url> -f <filename>"
+      publish_stdin "$4" "" "$SLUG"
+    else
+      publish "$3" "" "$SLUG"
+    fi
+    ;;
+  -f)
+    need_config
+    [ $# -ge 2 ] || die "usage: ... | cdn-share -f <filename> [name]"
+    publish_stdin "$2" "${3:-}"
+    ;;
+  -*) die "unknown option: $1 (see cdn-share --help)" ;;
+  *)
+    need_config
+    publish "$1" "${2:-}"
+    ;;
+esac

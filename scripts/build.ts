@@ -28,4 +28,7 @@ if (!result.success) {
   process.exit(1);
 }
 await Bun.write("dist/_headers", Bun.file("src/web/_headers"));
+// The cdn-share CLI and its Claude Code skill download from /cli/ as static files.
+await Bun.write("dist/cli/cdn-share", Bun.file("cli/cdn-share"));
+await Bun.write("dist/cli/SKILL.md", Bun.file("cli/SKILL.md"));
 console.log(`built ${result.outputs.length} files, favicon ${color}`);

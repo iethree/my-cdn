@@ -1,3 +1,4 @@
+import { docUrl, type ApiTokenDto, type DocDto } from "../shared/docs";
 import { PAGE_SIZE, type ImageDto, type ImagePage, type TagDto, type UserDto } from "../shared/types";
 
 export type ImageRow = {
@@ -231,4 +232,161 @@ export function userInsert(db: D1Database, email: string, passwordHash?: string)
 
 export async function deleteUser(db: D1Database, id: string) {
   await db.prepare('DELETE FROM "user" WHERE id = ?').bind(id).run();
+}
+
+// ---- Doc shares ----
+
+export type DocRow = {
+  id: string;
+  slug: string;
+  owner_id: string;
+  title: string;
+  entry: string;
+  version: string;
+  size: number;
+  file_count: number;
+  created_at: number;
+  updated_at: number;
+};
+
+export type DocFileRow = { doc_id: string; path: string; content_type: string; size: number; etag: string };
+
+const DOC_COLS = "id, slug, owner_id, title, entry, version, size, file_count, created_at, updated_at";
+
+export function docDto(origin: string, row: DocRow): DocDto {
+  return {
+    slug: row.slug,
+    url: docUrl(origin, row.slug),
+    title: row.title,
+    entry: row.entry,
+    size: row.size,
+    fileCount: row.file_count,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function listDocs(db: D1Database, ownerId: string): Promise<DocRow[]> {
+  const { results } = await db
+    .prepare(`SELECT ${DOC_COLS} FROM doc WHERE owner_id = ? ORDER BY updated_at DESC, id DESC`)
+    .bind(ownerId)
+    .all<DocRow>();
+  return results;
+}
+
+export function findDocBySlug(db: D1Database, slug: string) {
+  return db.prepare(`SELECT ${DOC_COLS} FROM doc WHERE slug = ?`).bind(slug).first<DocRow>();
+}
+
+export async function listDocFiles(db: D1Database, docId: string): Promise<DocFileRow[]> {
+  const { results } = await db
+    .prepare("SELECT doc_id, path, content_type, size, etag FROM doc_file WHERE doc_id = ? ORDER BY path")
+    .bind(docId)
+    .all<DocFileRow>();
+  return results;
+}
+
+export function findDocFile(db: D1Database, docId: string, path: string) {
+  return db
+    .prepare("SELECT doc_id, path, content_type, size, etag FROM doc_file WHERE doc_id = ? AND path = ?")
+    .bind(docId, path)
+    .first<DocFileRow>();
+}
+
+function fileInserts(db: D1Database, docId: string, files: Omit<DocFileRow, "doc_id">[]) {
+  return files.map((f) =>
+    db
+      .prepare("INSERT INTO doc_file (doc_id, path, content_type, size, etag) VALUES (?, ?, ?, ?, ?)")
+      .bind(docId, f.path, f.content_type, f.size, f.etag),
+  );
+}
+
+export async function insertDoc(db: D1Database, row: DocRow, files: Omit<DocFileRow, "doc_id">[]) {
+  await db.batch([
+    db
+      .prepare(`INSERT INTO doc (${DOC_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(row.id, row.slug, row.owner_id, row.title, row.entry, row.version, row.size, row.file_count, row.created_at, row.updated_at),
+    ...fileInserts(db, row.id, files),
+  ]);
+}
+
+// Swaps a doc to a new version in one transaction. Returns false if someone else replaced it first.
+export async function replaceDoc(
+  db: D1Database,
+  row: DocRow,
+  previousVersion: string,
+  files: Omit<DocFileRow, "doc_id">[],
+): Promise<boolean> {
+  const [update] = await db.batch([
+    db
+      .prepare("UPDATE doc SET title = ?, entry = ?, version = ?, size = ?, file_count = ?, updated_at = ? WHERE id = ? AND version = ?")
+      .bind(row.title, row.entry, row.version, row.size, row.file_count, row.updated_at, row.id, previousVersion),
+    // The file statements only apply if the update above matched (the doc now carries the new version).
+    db
+      .prepare("DELETE FROM doc_file WHERE doc_id = ? AND EXISTS (SELECT 1 FROM doc WHERE id = ? AND version = ?)")
+      .bind(row.id, row.id, row.version),
+    ...files.map((f) =>
+      db
+        .prepare(
+          "INSERT INTO doc_file (doc_id, path, content_type, size, etag) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM doc WHERE id = ? AND version = ?)",
+        )
+        .bind(row.id, f.path, f.content_type, f.size, f.etag, row.id, row.version),
+    ),
+  ]);
+  return (update?.meta.changes ?? 0) > 0;
+}
+
+export async function deleteDoc(db: D1Database, id: string) {
+  await db.prepare("DELETE FROM doc WHERE id = ?").bind(id).run();
+}
+
+export async function docPrefixesForUser(db: D1Database, userId: string): Promise<string[]> {
+  const { results } = await db.prepare("SELECT id, version FROM doc WHERE owner_id = ?").bind(userId).all<{ id: string; version: string }>();
+  return results.map((r) => docPrefix(r.id, r.version));
+}
+
+export const docPrefix = (docId: string, version: string) => `d/${docId}/${version}/`;
+
+// ---- API tokens ----
+
+type TokenRow = { id: string; name: string; prefix: string; created_at: number; last_used_at: number | null };
+
+const tokenDto = (r: TokenRow): ApiTokenDto => ({
+  id: r.id,
+  name: r.name,
+  prefix: r.prefix,
+  createdAt: r.created_at,
+  lastUsedAt: r.last_used_at,
+});
+
+export async function listTokens(db: D1Database, userId: string): Promise<ApiTokenDto[]> {
+  const { results } = await db
+    .prepare("SELECT id, name, prefix, created_at, last_used_at FROM api_token WHERE user_id = ? ORDER BY created_at DESC")
+    .bind(userId)
+    .all<TokenRow>();
+  return results.map(tokenDto);
+}
+
+export async function insertToken(db: D1Database, userId: string, row: TokenRow & { token_hash: string }) {
+  await db
+    .prepare("INSERT INTO api_token (id, user_id, name, token_hash, prefix, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(row.id, userId, row.name, row.token_hash, row.prefix, row.created_at)
+    .run();
+  return tokenDto(row);
+}
+
+export async function deleteToken(db: D1Database, userId: string, id: string): Promise<boolean> {
+  const res = await db.prepare("DELETE FROM api_token WHERE id = ? AND user_id = ?").bind(id, userId).run();
+  return res.meta.changes > 0;
+}
+
+export function findTokenOwner(db: D1Database, tokenHash: string) {
+  return db
+    .prepare('SELECT t.id AS tokenId, u.id AS userId, u.email FROM api_token t JOIN "user" u ON u.id = t.user_id WHERE t.token_hash = ?')
+    .bind(tokenHash)
+    .first<{ tokenId: string; userId: string; email: string }>();
+}
+
+export async function touchToken(db: D1Database, id: string) {
+  await db.prepare("UPDATE api_token SET last_used_at = ? WHERE id = ?").bind(Date.now(), id).run();
 }

@@ -3,9 +3,12 @@ import { hashPassword, PASSWORD_MAX, PASSWORD_MIN } from "../shared/password";
 import { EMAIL_RE, MAX_UPLOAD_BYTES, NAME_RE, PAGE_SIZE, THUMB_WIDTHS, normalizeTag, TAG_RE, type AppConfig, type UploadEvent } from "../shared/types";
 import { createAuth, planOf } from "./auth";
 import * as db from "./db";
+import { deletePrefix, handleDocsApi } from "./docs";
 import { HttpError, json } from "./http";
 import { processUpload } from "./images";
+import { serveDoc } from "./serve-docs";
 import { collectStats } from "./stats";
+import { authenticateToken, bearerToken, createToken } from "./tokens";
 
 const IMMUTABLE = "public, max-age=86400";
 
@@ -23,6 +26,7 @@ export default {
     const url = new URL(request.url);
     try {
       if (url.pathname.startsWith("/i/")) return await serveImage(request, env, ctx, url);
+      if (url.pathname.startsWith("/d/")) return await serveDoc(request, env, url);
       if (url.pathname.startsWith("/api/auth/")) return await createAuth(env, url.origin).handler(request);
       if (url.pathname.startsWith("/api/")) return await handleApi(request, env, ctx, url);
       return env.ASSETS.fetch(request);
@@ -165,9 +169,33 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext, url:
     return json(await db.listPage(env.DB, { q }, url.searchParams.get("cursor"), pageLimit(url)));
   }
 
-  if (method !== "GET" && request.headers.get("Origin") !== url.origin) throw new HttpError(403, "Bad origin");
-  const session = await createAuth(env, url.origin).api.getSession({ headers: request.headers });
-  if (!session) throw new HttpError(401, "Sign in required");
+  // API tokens (the cdn-share CLI) only reach /api/docs. A bearer token isn't sent automatically by
+  // browsers, so those requests skip the Origin check that protects cookie sessions from CSRF.
+  const bearer = bearerToken(request);
+  let userId: string;
+  if (bearer) {
+    if (parts[0] !== "docs") throw new HttpError(403, "API tokens can only be used for /api/docs");
+    const owner = await authenticateToken(env, ctx, bearer);
+    if (!owner) throw new HttpError(401, "Invalid or revoked API token");
+    userId = owner.userId;
+  } else {
+    if (method !== "GET" && request.headers.get("Origin") !== url.origin) throw new HttpError(403, "Bad origin");
+    const session = await createAuth(env, url.origin).api.getSession({ headers: request.headers });
+    if (!session) throw new HttpError(401, "Sign in required");
+    userId = session.user.id;
+  }
+
+  if (parts[0] === "tokens") {
+    if (method === "GET" && parts.length === 1) return json(await db.listTokens(env.DB, userId));
+    if (method === "POST" && parts.length === 1) return json(await createToken(env, userId, (await readBody(request)).name), 201);
+    if (method === "DELETE" && parts.length === 2) {
+      if (!(await db.deleteToken(env.DB, userId, parts[1]!))) throw new HttpError(404, "Token not found");
+      return json(await db.listTokens(env.DB, userId));
+    }
+    throw new HttpError(404, "Not found");
+  }
+
+  if (parts[0] === "docs") return await handleDocsApi(request, env, ctx, url, userId, parts[1], parts.length > 2);
 
   if (method === "GET" && parts[0] === "stats" && parts.length === 1) return json(await collectStats(env));
 
@@ -189,9 +217,12 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext, url:
       return json(await db.listUsers(env.DB));
     }
     if (method === "DELETE" && parts.length === 2) {
-      if (parts[1] === session.user.id) throw new HttpError(400, "You can't remove yourself");
+      if (parts[1] === userId) throw new HttpError(400, "You can't remove yourself");
       if ((await db.countUsers(env.DB)) <= 1) throw new HttpError(400, "Can't remove the last user");
+      // The D1 cascade drops the user's doc rows, so collect their R2 prefixes first.
+      const prefixes = await db.docPrefixesForUser(env.DB, parts[1]!);
       await db.deleteUser(env.DB, parts[1]!);
+      ctx.waitUntil(Promise.all(prefixes.map((p) => deletePrefix(env, p))));
       return json(await db.listUsers(env.DB));
     }
     throw new HttpError(404, "Not found");
